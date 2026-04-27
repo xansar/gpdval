@@ -21,9 +21,10 @@ results.json
 rollout_results.json
 *.log
 
-# IDE
+# IDE / tools
 .vscode/
 .idea/
+.claude/
 
 # OS
 .DS_Store
