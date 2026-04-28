@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import random
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +20,6 @@ class JudgeResult:
     task_id: str
     winner: str  # "A", "B", or "tie"
     justification: str
-    position_swapped: bool
     num_turns: int
     trajectory: list[dict] | None = None
     parse_error: str | None = None
@@ -93,7 +92,7 @@ def _save_judge_workspace(
     """Persist judge artifacts into the results directory.
 
     Writes under ``judge_dir/``:
-      - verdict.json        — winner, justification, position_swapped
+      - verdict.json        — winner, justification
       - trajectory.json     — full conversation trajectory
     """
     judge_dir.mkdir(parents=True, exist_ok=True)
@@ -106,6 +105,54 @@ def _save_judge_workspace(
             json.dump(trajectory, f, indent=2, ensure_ascii=False)
 
 
+def _build_trajectory_summary(
+    trajectory: list[dict] | None,
+    final_answer: str,
+    max_chars: int = 1500,
+) -> str:
+    """Build a concise text summary of a rollout trajectory.
+
+    Extracts turn count, tool call count, and key excerpts from the
+    final answer to give the pairwise judge context about the model's
+    approach without including the full conversation.
+    """
+    if not trajectory:
+        return "(no trajectory available)"
+
+    # Count turns and tool calls
+    assistant_msgs = [m for m in trajectory if m.get("role") == "assistant"]
+    tool_msgs = [m for m in trajectory if m.get("role") == "tool"]
+    num_assistant = len(assistant_msgs)
+    num_tool_calls = len(tool_msgs)
+
+    parts = [
+        f"Total LLM turns: {num_assistant}, tool executions: {num_tool_calls}.",
+    ]
+
+    # Include the final answer (truncated)
+    if final_answer:
+        fa_clean = final_answer.strip()
+        if len(fa_clean) > 500:
+            fa_clean = fa_clean[:500] + "..."
+        parts.append(f"Final Answer: {fa_clean}")
+
+    # Include brief excerpts from assistant messages (first and key ones)
+    significant_msgs = [m for m in assistant_msgs if m.get("content")]
+    if significant_msgs:
+        # First message (usually the plan)
+        first = significant_msgs[0].get("content", "")
+        if first and len(first) > 50:
+            first_preview = first[:400].replace("\n", " ")
+            if len(first) > 400:
+                first_preview += "..."
+            parts.append(f"Initial approach: {first_preview}")
+
+    summary = "\n".join(parts)
+    if len(summary) > max_chars:
+        summary = summary[:max_chars - 3] + "..."
+    return summary
+
+
 def run_judge(
     task: Task,
     submission_a: dict[str, bytes],
@@ -116,36 +163,29 @@ def run_judge(
     workspace: str | Path = "workspace",
     max_turns: int = 15,
     sandbox_timeout: int = 60,
-    seed: int = 42,
     verbose: bool = True,
     on_turn: Callable[[int, int], None] | None = None,
+    final_answer_a: str = "",
+    final_answer_b: str = "",
+    trajectory_a: list[dict] | None = None,
+    trajectory_b: list[dict] | None = None,
 ) -> JudgeResult:
     """Run an agentic pairwise judge for one task.
 
-    Compares two anonymized submissions (A and B) against the ground truth
-    deliverable. Position bias is mitigated by randomly swapping A/B labels.
+    Compares two submissions (A and B) against the ground truth deliverable
+    and evaluation rubric to determine which is better.
 
     Results are persisted under ``results_dir/{task_id[:8]}/judge/``.
     The sandbox uses ``workspace/`` for temporary execution directories.
     """
-    rng = random.Random(seed)
-    swap = rng.choice([True, False])
-
     task_short_id = task.task_id[:8]
     judge_dir = Path(results_dir) / task_short_id / "judge"
     sandbox_ws = Path(workspace) / f"judge_{task_short_id}"
 
-    # Anonymize: the judge sees "submission_a" and "submission_b" dirs,
-    # but we may swap which real submission goes into which directory.
-    if swap:
-        actual_a, actual_b = submission_b, submission_a
-    else:
-        actual_a, actual_b = submission_a, submission_b
-
     judge_sb = JudgeSandbox(
         workspace=sandbox_ws,
-        submission_a=actual_a,
-        submission_b=actual_b,
+        submission_a=submission_a,
+        submission_b=submission_b,
         ground_truth=ground_truth,
         timeout=sandbox_timeout,
     )
@@ -155,15 +195,23 @@ def run_judge(
     if len(rubric_text) > 4000:
         rubric_text = rubric_text[:4000] + "\n... (truncated)"
 
+    traj_summary_a = _build_trajectory_summary(trajectory_a, final_answer_a)
+    traj_summary_b = _build_trajectory_summary(trajectory_b, final_answer_b)
+
     system_prompt = JUDGE_SYSTEM_PROMPT.format(
         task_prompt=task.prompt,
         task_rubric=rubric_text,
+        submission_a_final_answer=final_answer_a or "(not available)",
+        submission_b_final_answer=final_answer_b or "(not available)",
+        submission_a_trajectory_summary=traj_summary_a,
+        submission_b_trajectory_summary=traj_summary_b,
     )
 
     user_prompt = (
         "Begin evaluating. Inspect files in submission_a/, submission_b/, and "
         "ground_truth/ directories. Compare the two submissions and determine "
-        "which is better. Output your verdict with 'Final Answer:'."
+        "which is better. Consider the final answers and "
+        "trajectory summaries provided above. Output your verdict with 'Final Answer:'."
     )
 
     # Tool executor
@@ -188,7 +236,7 @@ def run_judge(
     def parse_final(content: str) -> dict:
         parts = content.split("Final Answer:", 1)
         text = parts[1].strip() if len(parts) > 1 else content.strip()
-        return _parse_judgment(text, swap)
+        return _parse_judgment(text)
 
     client = get_openai_client(model)
 
@@ -219,7 +267,6 @@ def run_judge(
             task_id=task.task_id,
             winner="tie",
             justification=f"[Error: {exc}]",
-            position_swapped=swap,
             num_turns=0,
             parse_error=str(exc),
         )
@@ -229,7 +276,6 @@ def run_judge(
             task_id=task.task_id,
             winner="tie",
             justification=f"[Unexpected error: {exc}]",
-            position_swapped=swap,
             num_turns=0,
             parse_error=str(exc),
         )
@@ -243,7 +289,6 @@ def run_judge(
         "task_id": task.task_id,
         "winner": winner,
         "justification": justification,
-        "position_swapped": swap,
     }
     _save_judge_workspace(judge_dir, verdict, trajectory)
 
@@ -251,21 +296,17 @@ def run_judge(
         task_id=task.task_id,
         winner=winner,
         justification=justification,
-        position_swapped=swap,
         num_turns=num_turns,
         trajectory=trajectory,
     )
 
 
-def _parse_judgment(text: str, swap: bool) -> dict:
+def _parse_judgment(text: str) -> dict:
     """Parse JSON verdict from judge output. Handle code-fence wrapping."""
-    # Strip leading/trailing whitespace and code fences
     text = text.strip()
     if text.startswith("```"):
         lines = text.split("\n")
-        # Remove opening fence (```json or ```)
         lines = lines[1:]
-        # Remove closing fence
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         text = "\n".join(lines)
@@ -277,10 +318,6 @@ def _parse_judgment(text: str, swap: bool) -> dict:
 
     raw_winner = str(verdict.get("winner", "tie")).upper().strip()
     justification = str(verdict.get("justification", ""))
-
-    # Map through position swap
-    if raw_winner in ("A", "B") and swap:
-        raw_winner = "B" if raw_winner == "A" else "A"
 
     if raw_winner not in ("A", "B", "TIE"):
         raw_winner = "tie"

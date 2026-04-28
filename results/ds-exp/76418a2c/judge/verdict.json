@@ -1,0 +1,5 @@
+{
+  "task_id": "76418a2c-a3c0-4894-b89d-2493369135d9",
+  "winner": "b",
+  "justification": "Both submissions contain identical, accurate core data (pick tickets, weights, costs, savings) and share the same omissions (tracking numbers, proper shipment details, 'FedEx' spelling). However, Submission B demonstrates superior formatting fidelity to the ground truth template: it correctly applies 14pt font to Pick Ticket/Customer cells, 11pt to cost data cells, and bold 14pt to the Savings column — exactly matching the template's design. Submission A uses a flat 12pt throughout with no bold Savings styling. For a Sales department deliverable intended to demonstrate professionalism to customers, this formatting accuracy gives Submission B a clear edge."
+}

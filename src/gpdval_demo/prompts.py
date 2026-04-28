@@ -37,7 +37,7 @@ Begin by inspecting the reference files to understand the data structure, then p
 """
 
 JUDGE_SYSTEM_PROMPT = """\
-You are an expert evaluator for professional spreadsheet tasks. Compare two anonymized submissions against each other and against the ground truth deliverable.
+You are an expert evaluator for professional spreadsheet tasks. Compare two submissions against each other and against the ground truth deliverable.
 
 ## Your Environment
 You have access to a Python sandbox with the `run_python` tool and `openpyxl` for inspecting .xlsx files.
@@ -55,7 +55,20 @@ Use `SUBMISSION_A_DIR`, `SUBMISSION_B_DIR`, and `GROUND_TRUTH_DIR` environment v
    - **Completeness**: Are all required elements present? Did either submission miss key components?
    - **Format/Structure**: Is the spreadsheet well-organized with proper labels, formatting, and layout?
    - **Rubric alignment**: How well does each submission satisfy the evaluation criteria below?
+   - **Rollout approach**: The final answer and trajectory summary for each model reveal how they approached the task — consider the quality of their reasoning.
 3. **Decide** which submission is better overall.
+
+## Candidate A — Final Answer
+{submission_a_final_answer}
+
+## Candidate A — Trajectory Summary
+{submission_a_trajectory_summary}
+
+## Candidate B — Final Answer
+{submission_b_final_answer}
+
+## Candidate B — Trajectory Summary
+{submission_b_trajectory_summary}
 
 ## Verdict Format
 When you have reached a verdict, output exactly:
@@ -66,7 +79,7 @@ Replace "A" with:
 - "B" if Submission B is better
 - "tie" if they are equally good (truly indistinguishable in quality)
 
-The justification should be 3-6 sentences referencing specific findings from your file inspection.
+The justification should be 3-6 sentences referencing specific findings from your file inspection and the candidates' approaches.
 
 ## Task Description
 {task_prompt}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """GDPVal Pairwise Evaluation Pipeline.
 
-Single entry point for the two-stage evaluation:
+Two-stage evaluation:
   1. Rollout — model-a and model-b each complete tasks via agentic code execution
-  2. Judge   — pairwise comparison of the two outputs
+  2. Judge   — direct pairwise comparison of the two outputs against rubrics and ground truth
 
 Usage:
   uv run evaluate.py --exp-name my_experiment --model-a gpt-4o --model-b gpt-4o-mini
@@ -104,7 +104,6 @@ def _serialize_judge(jr: JudgeResult) -> dict:
         "task_id": jr.task_id,
         "winner": jr.winner,
         "justification": jr.justification,
-        "position_swapped": jr.position_swapped,
         "num_turns": jr.num_turns,
         "trajectory": jr.trajectory,
         "parse_error": jr.parse_error,
@@ -237,7 +236,7 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--output", default="results.json", help="Output JSON file")
     parser.add_argument("--max-turns", type=int, default=100, help="Max agent turns per stage")
     parser.add_argument("--sandbox-timeout", type=int, default=60, help="Seconds per sandbox execution")
-    parser.add_argument("--max-workers", type=int, default=4, help="Max concurrent workers")
+    parser.add_argument("--max-workers", type=int, default=10, help="Max concurrent workers")
     parser.add_argument("--skip-rollout", action="store_true", help="Load rollouts from cache")
     parser.add_argument("--skip-judge", action="store_true", help="Load judgments from cache")
     parser.add_argument("--rollout-cache", default="workspace/rollout_results.json")
@@ -360,7 +359,7 @@ def main(argv: list[str] | None = None):
         print(f"[rollout] Cached to {cache_path}")
 
     # ------------------------------------------------------------------
-    # Stage 2: Judge
+    # Stage 2: Pairwise Judge
     # ------------------------------------------------------------------
     if args.skip_judge:
         cache_path = Path(args.judge_cache)
@@ -369,10 +368,14 @@ def main(argv: list[str] | None = None):
             sys.exit(1)
         with open(cache_path) as f:
             raw = json.load(f)
-        judgments: list[JudgeResult] = [JudgeResult(**item) for item in raw]
+        valid_fields = {"task_id", "winner", "justification", "num_turns", "trajectory", "parse_error"}
+        judgments: list[JudgeResult] = [
+            JudgeResult(**{k: v for k, v in item.items() if k in valid_fields})
+            for item in raw
+        ]
         print(f"[judge] Loaded {len(judgments)} judgments from cache.\n")
     else:
-        print(f"\n--- Stage 2: Judge ({total} tasks) ---")
+        print(f"\n--- Stage 2: Pairwise Judge ({total} tasks) ---")
 
         judgments: list[JudgeResult] = []
         judge_tasks: list[tuple[int, Task, RolloutResult, RolloutResult]] = []
@@ -387,7 +390,6 @@ def main(argv: list[str] | None = None):
                     task_id=tid,
                     winner="tie",
                     justification="[Skipped — one or both rollouts failed]",
-                    position_swapped=False,
                     num_turns=0,
                 ))
                 _log(f"  [judge {i + 1}/{total}] {task.occupation}: SKIP (rollout failure)")
@@ -404,6 +406,7 @@ def main(argv: list[str] | None = None):
                 task_label = task.occupation
                 tracker.start_task(task_label, args.max_turns)
                 ground_truth = _load_ground_truth(task)
+
                 jr = run_judge(
                     task=task,
                     submission_a=rr_a.output_files,
@@ -414,9 +417,12 @@ def main(argv: list[str] | None = None):
                     workspace=args.workspace,
                     max_turns=args.max_turns,
                     sandbox_timeout=args.sandbox_timeout,
-                    seed=args.seed + idx,
                     verbose=False,
                     on_turn=lambda turn, _max: tracker.update(task_label, turn),
+                    final_answer_a=rr_a.final_answer,
+                    final_answer_b=rr_b.final_answer,
+                    trajectory_a=rr_a.trajectory,
+                    trajectory_b=rr_b.trajectory,
                 )
                 elapsed = time.time() - t0
                 tracker.finish(task_label)

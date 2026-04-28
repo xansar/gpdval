@@ -1,0 +1,6 @@
+{
+  "task_id": "d7cfae6f-4a82-4289-955e-c799dfe1e0f4",
+  "winner": "b",
+  "justification": "Submission A correctly projects Total Expected Sales by summing Q3 2022, Q4 2022, and Q1 2023 set sales (matching the ground truth methodology exactly), while Submission B incorrectly uses 2× average quarterly run rate, producing wrong expected sales for every brand and axis. Submission A also correctly calculates the coverage percentage as Total Available divided by Expected Sales (per the ground truth), whereas Submission B uses $Difference divided by Expected Sales, yielding incorrect percentages throughout. Additionally, Submission B contains a sign error on Lash BOOSTER's YTD % Change (showing +1105.5 instead of the correct -1105.5). All YTD 2023/2022 values, % changes, OH+OO inventory, and shipment figures are identical and correct in both submissions, but Submission A's expected sales projection and inventory coverage analysis align fully with the ground truth while Submission B's do not.",
+  "position_swapped": true
+}

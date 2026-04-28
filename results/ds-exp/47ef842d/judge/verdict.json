@@ -1,0 +1,5 @@
+{
+  "task_id": "47ef842d-8eac-4b90-bda8-dd934c228c96",
+  "winner": "tie",
+  "justification": "[Parse error] {\"winner\": \"A\", \"justification\": \"Submission A is superior because it includes the Total Current Inventory column (matching the ground truth structure) that Submission B omits entirely, failing rubric"
+}
