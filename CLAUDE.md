@@ -2,75 +2,86 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project Overview
+## Overview
 
-A **pairwise evaluation reward agent** demo on the **GDPVal** benchmark. Two agents: a **rollout agent** that samples tasks and generates candidate answers from two different LLMs, and a **judge agent** that compares them blindly using task rubrics.
+GDPVal pairwise evaluation project — benchmark LLMs on a filtered subset of the [GDPVal](https://arxiv.org/abs/2510.04374) dataset. The evaluation uses a **self-built execution environment** (no third-party harness) with **pairwise comparison grading**.
 
-## Architecture
+- **Data**: `data/` — GDPVal Gold Subset (parquet + deliverable/reference files), filtered to **24 xlsx-only tasks**
+- **Evaluation subset**: only tasks where both `reference_files` and `deliverable_files` are `.xlsx` files (24 out of 220 tasks, covering 7 sectors)
 
-```
-src/gpdval_demo/
-├── config.py      # LLMProvider — unified OpenAI + Anthropic client
-├── data.py        # Load GDPVal from HuggingFace, filter for simple tasks
-├── rollout.py     # Sample tasks, generate answer pairs (model A vs model B)
-├── judge.py       # Blinded pairwise comparison using task rubrics
-└── pipeline.py    # CLI entry point, orchestrates rollout → judge
-```
+## Key design decisions
 
-### Data Flow
+1. **No external harness** — we build our own execution sandbox instead of depending on OpenReward
+2. **xlsx-only scope** — reference and deliverable files are all `.xlsx`, so `openpyxl` is the only document library needed
+3. **Agent = Python code** — the agent produces Python scripts using `openpyxl` to transform input xlsx into output xlsx
+4. **Pairwise grading** — submissions from two models are anonymized and compared head-to-head by an LLM judge (A/B/TIE)
 
-```
-HuggingFace (openai/gdpval) → data.py (filter ref-free tasks) → rollout.py (generate 2 answers)
-    → judge.py (blinded comparison with rubric) → results.json
-```
-
-### Key Design Decisions
-
-- **Filter tasks with no reference files** — keeps the demo self-contained, avoids 1.67 GB download
-- **Text-based "plan" answers** — GDPVal tasks expect file generation (xlsx/pdf/pptx), but the demo asks LLMs to describe their approach in text instead
-- **Blinded, position-randomized judging** — answers presented as "Answer 1" / "Answer 2" with randomized order to avoid position bias
-- **`uv` for environment management** — `pyproject.toml` + `uv lock` + `uv sync`
-
-## Setup & Usage
+## Commands
 
 ```bash
 # Install dependencies
 uv sync
 
-# Set API keys
-export OPENAI_API_KEY="sk-..."
-export ANTHROPIC_API_KEY="sk-ant-..."
-
-# Run full pipeline (10 tasks)
-uv run gpdval-demo --num-tasks 10 --output results.json
-
-# Quick smoke test
-uv run gpdval-demo --num-tasks 3
-
-# Custom models
-uv run gpdval-demo --model-a gpt-4o --model-b claude-sonnet-4-20250514 --judge-model gpt-4o
-
-# Resume: skip rollout, re-judge from cache
-uv run gpdval-demo --skip-rollout --rollout-cache rollout_cache.json
+# Run evaluation (ensure API keys are set)
+uv run evaluate
 ```
 
-### CLI Reference
+## Architecture
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--num-tasks` | 10 | Tasks to sample |
-| `--seed` | 42 | Random seed |
-| `--output` | `results.json` | Final results file |
-| `--model-a` | `gpt-4o-mini` | Model for answer A |
-| `--model-b` | `claude-3-haiku-20240307` | Model for answer B |
-| `--judge-model` | `gpt-4o` | Model for judging |
-| `--temperature` | 0.7 | Generation temperature |
-| `--skip-rollout` | off | Reuse rollout cache |
-| `--skip-judge` | off | Reuse judge cache |
+### Pipeline (2 stages)
 
-## GDPVal Dataset
+```
+Task → Agent Execution → Pairwise Grading
+```
 
-- **HuggingFace:** `openai/gdpval` — single parquet, 220 tasks
-- **Official page:** https://epoch.ai/benchmarks/gdpval
-- Tasks span 9 sectors, 44 occupations
-- Each task has: `prompt`, `rubric_pretty`, `rubric_json`, `reference_files`, `deliverable_files`
+### 1. Agent Execution (`agent/`)
+
+The agent receives a task (prompt + reference xlsx files) and must produce deliverable xlsx files.
+
+- **Sandbox**: isolated Python process, only `openpyxl` available for xlsx manipulation. No filesystem access, no shell, no network.
+- **Interface**: the agent outputs a Python script; the sandbox executes it with reference files mounted read-only and a writable output directory.
+- **Constraints**: agent cannot install packages, cannot access the internet, cannot execute shell commands.
+
+### 2. Pairwise Grading (`grading/`)
+
+Two anonymized submissions (model A vs model B) for the same task are sent to an LLM judge.
+
+- **Judge model**: OpenAI API (GPT-5 or equivalent)
+- **Verdict**: A, B, or TIE — backed by an explanation
+- **Position bias mitigation**: A/B order randomized per comparison
+- **Input**: task prompt + rubrics + submission A + submission B + (optional) ground truth deliverable
+
+### Data structure
+
+Tasks loaded from `data/data/train-00000-of-00001.parquet` (HuggingFace `openai/gdpval`, 220 tasks), filtered to xlsx-only:
+
+| Column | Description |
+|--------|-------------|
+| `task_id` | UUID per task |
+| `sector` / `occupation` | High-level category (44 occupations, 9 sectors) |
+| `prompt` | Task instruction text |
+| `reference_files` | Input `.xlsx` files for the task |
+| `deliverable_files` | Expected output `.xlsx` files (ground truth) |
+| `rubric_pretty` | Human-readable scoring criteria |
+| `rubric_json` | Structured rubric items with weighted scores |
+
+Reference files live in `data/reference_files/<hash>/`; deliverables in `data/deliverable_files/<hash>/`.
+
+### xlsx-only task breakdown (24 tasks)
+
+| Sector | Count | Occupations |
+|--------|-------|-------------|
+| Wholesale Trade | 10 | Sales Representatives, First-Line Supervisors, Order Clerks |
+| Manufacturing | 6 | Production Supervisors, Shipping/Receiving Clerks |
+| Professional, Scientific, and Technical Services | 4 | Accountants, IT Managers, Project Management |
+| Government | 1 | Compliance Officers |
+| Real Estate | 1 | Counter and Rental Clerks |
+| Finance and Insurance | 1 | Financial Managers |
+| Health Care | 1 | Medical and Health Services Managers |
+
+## Key dependencies
+
+- `openpyxl` — xlsx file manipulation (agent code execution)
+- `openai` — OpenAI API for pairwise LLM grading
+- `datasets` / `pyarrow` — HuggingFace parquet loading
+- `pydantic` — data validation

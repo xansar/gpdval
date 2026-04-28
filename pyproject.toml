@@ -8,10 +8,13 @@ dependencies = [
     "openai>=1.0.0",
     "anthropic>=0.30.0",
     "pydantic>=2.0.0",
+    "pyyaml>=6.0",
+    "openpyxl>=3.1.0",
+    "python-dotenv>=1.0.0",
 ]
 
 [project.scripts]
-gpdval-demo = "gpdval_demo.pipeline:main"
+gpdval-eval = "evaluate:main"
 
 [build-system]
 requires = ["hatchling"]
